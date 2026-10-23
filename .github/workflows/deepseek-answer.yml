@@ -12,17 +12,14 @@ jobs:
   ask-deepseek:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Call DeepSeek API and save response
+      - name: Call DeepSeek API and print response
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           USER_PROMPT: ${{ github.event.inputs.prompt }}
         run: |
-          # Create the JSON payload safely using jq
+          # Build the JSON payload safely
           PAYLOAD=$(jq -n \
-            --arg model "deepseek-flash" \
+            --arg model "deepseek-chat" \
             --arg content "$USER_PROMPT" \
             '{model: $model, messages: [{role: "user", content: $content}], stream: false}')
 
@@ -32,14 +29,6 @@ jobs:
             -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
             -d "$PAYLOAD")
 
-          # Extract just the answer text and write to a file
-          echo "$RESPONSE" | jq -r '.choices[0].message.content' > deepseek_answer.txt
-
-          # (Optional) Print the answer to the workflow log
-          cat deepseek_answer.txt
-
-      - name: Upload answer as artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: deepseek-answer
-          path: deepseek_answer.txt
+          # Print the answer directly to the log
+          echo "----- DeepSeek Answer -----"
+          echo "$RESPONSE" | jq -r '.choices[0].message.content'
