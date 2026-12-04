@@ -1,0 +1,45 @@
+name: call
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: "What do you want to ask DeepSeek?"
+        required: true
+        default: "Hello! Who are you?"
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call DeepSeek API
+        env:
+          API_TOKEN: ${{ secrets.API_TOKEN }}
+          PROMPT: ${{ inputs.prompt }}
+        run: |
+          BODY=$(jq -n --arg p "$PROMPT" '{
+            model: "deepseek-chat",
+            messages: [{role: "user", content: $p}],
+            stream: false
+          }')
+
+          RESPONSE=$(curl -sS --fail-with-body https://api.deepseek.com/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $API_TOKEN" \
+            -d "$BODY")
+
+          ANSWER=$(echo "$RESPONSE" | jq -r '.choices[0].message.content')
+
+          echo "=== Question ==="
+          echo "$PROMPT"
+          echo
+          echo "=== Answer ==="
+          echo "$ANSWER"
+
+          {
+            echo "### Question"
+            echo "$PROMPT"
+            echo
+            echo "### Answer"
+            echo "$ANSWER"
+          } >> "$GITHUB_STEP_SUMMARY"
