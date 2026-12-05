@@ -1,15 +1,29 @@
 
-name: Ask DeepSeek
+name: test-dem
 
 on:
   workflow_dispatch:
     inputs:
+      role:
+        description: "Choose an expert role"
+        required: true
+        type: choice
+        options:
+          - none
+          - architect
+          - engineer
+          - test_writer
+          - reviewer
+          - devops
+          - java
+
       prompt:
-        description: "Enter your prompt for DeepSeek"
+        description: "Enter your question or task"
         required: true
         type: string
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   ask-deepseek:
@@ -17,25 +31,42 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Call DeepSeek API
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          ROLE: ${{ inputs.role }}
           USER_PROMPT: ${{ inputs.prompt }}
         shell: bash
         run: |
           set -euo pipefail
 
+          # Load the selected role from the prompt table.
+          ROLE_DATA=$(jq -ce \
+            --arg role "$ROLE" \
+            '.[$role] // error("Unknown role")' \
+            prompts/roles.json)
+
+          ROLE_NAME=$(jq -er '.name' <<< "$ROLE_DATA")
+          ROLE_PROMPT=$(jq -er '.prompt' <<< "$ROLE_DATA")
+
+          # Build the request safely.
           PAYLOAD=$(jq -n \
             --arg model "deepseek-chat" \
-            --arg content "$USER_PROMPT" \
+            --arg system "$ROLE_PROMPT" \
+            --arg user "$USER_PROMPT" \
             '{
               model: $model,
               messages: [
-                {role: "user", content: $content}
+                {role: "system", content: $system},
+                {role: "user", content: $user}
               ],
               stream: false
             }')
 
+          # Call DeepSeek.
           RESPONSE=$(curl --fail-with-body -sS \
             --connect-timeout 10 \
             --max-time 120 \
@@ -44,9 +75,11 @@ jobs:
             -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
             -d "$PAYLOAD")
 
-          ANSWER=$(echo "$RESPONSE" | jq -er \
+          # Extract and validate the answer.
+          ANSWER=$(jq -er \
             '.choices[0].message.content |
-             select(type == "string")')
+             select(type == "string")' <<< "$RESPONSE")
 
-          echo "----- DeepSeek Answer -----"
+          echo "===== Role: $ROLE_NAME ====="
+          echo "===== DeepSeek Answer ====="
           printf '%s\n' "$ANSWER"
