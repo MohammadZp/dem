@@ -1,34 +1,52 @@
+
 name: Ask DeepSeek
 
 on:
   workflow_dispatch:
     inputs:
       prompt:
-        description: 'Enter your prompt for DeepSeek'
+        description: "Enter your prompt for DeepSeek"
         required: true
         type: string
+
+permissions: {}
 
 jobs:
   ask-deepseek:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+
     steps:
-      - name: Call DeepSeek API and print response
+      - name: Call DeepSeek API
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          USER_PROMPT: ${{ github.event.inputs.prompt }}
+          USER_PROMPT: ${{ inputs.prompt }}
+        shell: bash
         run: |
-          # Build the JSON payload safely
+          set -euo pipefail
+
           PAYLOAD=$(jq -n \
             --arg model "deepseek-chat" \
             --arg content "$USER_PROMPT" \
-            '{model: $model, messages: [{role: "user", content: $content}], stream: false}')
+            '{
+              model: $model,
+              messages: [
+                {role: "user", content: $content}
+              ],
+              stream: false
+            }')
 
-          # Call the API
-          RESPONSE=$(curl -s https://api.deepseek.com/chat/completions \
+          RESPONSE=$(curl --fail-with-body -sS \
+            --connect-timeout 10 \
+            --max-time 120 \
+            https://api.deepseek.com/chat/completions \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $DEEPSEEK_API_KEY" \
             -d "$PAYLOAD")
 
-          # Print the answer directly to the log
+          ANSWER=$(echo "$RESPONSE" | jq -er \
+            '.choices[0].message.content |
+             select(type == "string")')
+
           echo "----- DeepSeek Answer -----"
-          echo "$RESPONSE" | jq -r '.choices[0].message.content'
+          printf '%s\n' "$ANSWER"
