@@ -14,11 +14,11 @@ on:
       details:
         description: "Hint, requirements or other details"
         required: false
-      path:
-        description: "code/adr only: file or folder in this repo with more details or starter code"
+      input_files:
+        description: "Optional: file or folder ALREADY in the repo for the model to read"
         required: false
-      folder:
-        description: "code/adr only: name of the folder to save the answer in (e.g. auth-task)"
+      result:
+        description: "code/adr only: result file path, e.g. /a/test.txt (folders are created)"
         required: false
       model:
         description: "DeepSeek model"
@@ -43,16 +43,20 @@ jobs:
           MODE: ${{ inputs.mode }}
           QUESTION: ${{ inputs.question }}
           DETAILS: ${{ inputs.details }}
-          SRC: ${{ inputs.path }}
+          SRC: ${{ inputs.input_files }}
           MODEL: ${{ inputs.model }}
-          FOLDER: ${{ inputs.folder }}
+          RESULT: ${{ inputs.result }}
         run: |
           set -euo pipefail
           tmp="$RUNNER_TEMP"
 
-          if [ "$MODE" != written ] && ! [[ "$FOLDER" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]; then
-            echo "::error::Give a folder name using English letters, numbers, - or _ (example: auth-task)."
-            exit 1
+          if [ "$MODE" != written ]; then
+            file="${RESULT#/}"
+            part='[A-Za-z0-9_-][A-Za-z0-9._-]*'
+            if ! [[ "$file" =~ ^($part/)*$part$ ]] || [ -d "$file" ]; then
+              echo "::error::Give a result file path in English letters, e.g. /a/test.txt"
+              exit 1
+            fi
           fi
 
           case "$MODE" in
@@ -121,9 +125,8 @@ jobs:
             exit 0
           fi
 
-          file="$FOLDER/$MODE-$(date +%Y%m%d-%H%M%S)-$GITHUB_RUN_NUMBER.md"
           mkdir -p "$(dirname "$file")"
-          if [ "$MODE" = adr ]; then
+          if [ "$MODE" = adr ] && [[ "$file" == *.md ]]; then
             { printf '<div dir="rtl">\n\n'; cat "$tmp/answer.md"; printf '\n</div>\n'; } > "$file"
           else
             cp "$tmp/answer.md" "$file"
@@ -131,8 +134,8 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "$file"
-          git commit -q -m "Add $MODE answer"
+          git add -f -- "$file"
+          git diff --cached --quiet || git commit -q -m "Add $MODE answer"
           git pull -q --rebase origin "$GITHUB_REF_NAME"
           git push -q origin "HEAD:$GITHUB_REF_NAME"
 
