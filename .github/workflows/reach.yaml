@@ -3,11 +3,22 @@ name: exam-coach
 on:
   workflow_dispatch:
     inputs:
-      question:
-        description: "Question"
+      mode:
+        description: "written = print only, code and adr = save to the repo"
+        type: choice
         required: true
-      hint:
-        description: "Hint"
+        options: [written, code, adr]
+      question:
+        description: "Question or task"
+        required: true
+      details:
+        description: "Hint, requirements or other details"
+        required: false
+      path:
+        description: "code/adr only: file or folder in this repo with more details or starter code"
+        required: false
+      folder:
+        description: "code/adr only: name of the folder to save the answer in (e.g. auth-task)"
         required: false
       model:
         description: "DeepSeek model"
@@ -15,58 +26,115 @@ on:
         default: deepseek-flash
         options: [deepseek-flash, deepseek-v4-pro]
 
-permissions: {}
+permissions:
+  contents: write
 
 jobs:
   answer:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
+      - if: inputs.mode != 'written'
+        uses: actions/checkout@v4
+
       - name: Answer
         env:
           API_TOKEN: ${{ secrets.API_TOKEN }}
+          MODE: ${{ inputs.mode }}
           QUESTION: ${{ inputs.question }}
-          HINT: ${{ inputs.hint }}
+          DETAILS: ${{ inputs.details }}
+          SRC: ${{ inputs.path }}
           MODEL: ${{ inputs.model }}
+          FOLDER: ${{ inputs.folder }}
         run: |
           set -euo pipefail
+          tmp="$RUNNER_TEMP"
 
-          SYSTEM=$(cat <<'PROMPT'
-          You answer written exam questions for a Senior Java position, always in Persian (Farsi), even if the question is in English. Keep only technical terms and code in English.
-          Start every sentence and paragraph with a Persian word, not an English term, so right-to-left text displays correctly.
-          Content:
-          - Answer exactly what is asked, and cover every point in the hint.
-          - Be accurate and complete at senior level: explain why it works, give a concrete example (class, API, annotation or setting), the trade-offs or failure cases, and how to detect, test or monitor it.
-          - If you are unsure of a fact, leave it out.
-          Style:
-          - Write the way an experienced developer explains to a colleague: plain, direct sentences in short paragraphs.
-          - No headings, bold text, tables, introductions or closing summaries. Use a code line only when it really helps.
-          - Do not invent personal experience or projects.
-          - About 150-250 words.
-          PROMPT
-          )
-
-          BODY=$(jq -n --arg m "$MODEL" --arg s "$SYSTEM" --arg q "$QUESTION" --arg h "$HINT" '{
-            model: $m,
-            messages: [
-              {role: "system", content: $s},
-              {role: "user", content: ("Question: " + $q + "\nHint: " + $h)}
-            ],
-            thinking: {type: "enabled"},
-            reasoning_effort: "high",
-            stream: false
-          }')
-
-          if ! RESPONSE=$(curl -sS --fail-with-body --max-time 500 https://api.deepseek.com/chat/completions \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $API_TOKEN" \
-            -d "$BODY"); then
-            echo "$RESPONSE"
+          if [ "$MODE" != written ] && ! [[ "$FOLDER" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]]; then
+            echo "::error::Give a folder name using English letters, numbers, - or _ (example: auth-task)."
             exit 1
           fi
 
-          ANSWER=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty')
-          [ -n "$ANSWER" ] || { echo "::error::Empty answer"; exit 1; }
+          case "$MODE" in
+          written)
+          cat > "$tmp/system.txt" <<'PROMPT'
+          You answer written exam questions for a Senior Java position.
+          Answer exactly what is asked and cover every point in the hint. Be accurate and complete: why it works, a concrete example (class, API or setting), trade-offs or failure cases, and how to detect or test it.
+          Write the way an experienced developer explains to a colleague: plain, direct sentences in short paragraphs. No headings, bold, tables, introductions or summaries.
+          Do not invent personal experience. About 150-250 words.
+          PROMPT
+          ;;
+          code)
+          cat > "$tmp/system.txt" <<'PROMPT'
+          You are a Senior Java 21 engineer solving a practical task.
+          Meet every requirement and hint. Keep any starter code structure.
+          Return: a short plan, each new or changed file in full with its path, tests, then notes on trade-offs, security and performance.
+          Prefer simple working code that passes Maven and SonarQube. Do not claim you ran it.
+          PROMPT
+          ;;
+          adr)
+          cat > "$tmp/system.txt" <<'PROMPT'
+          You are a software architect writing an Architecture Decision Record.
+          Include: title, status, date, context and problem (with scale and constraints), options (pros and cons on the same criteria), decision and reasons, consequences and risks with mitigations, implementation, monitoring and review criteria.
+          State any assumption you make.
+          PROMPT
+          ;;
+          esac
+          echo "Write in Persian (Farsi), keeping technical terms and code in English. Start sentences with a Persian word." >> "$tmp/system.txt"
 
-          printf '%s\n' "$ANSWER"
-          printf '<div dir="rtl">\n\n%s\n\n</div>\n' "$ANSWER" >> "$GITHUB_STEP_SUMMARY"
+          {
+            printf 'Today: %s\nQuestion or task: %s\nDetails: %s\n' "$(date +%F)" "$QUESTION" "$DETAILS"
+            if [ "$MODE" != written ] && [ -n "$SRC" ]; then
+              [ -e "$SRC" ] || { echo "::error::Path not found: $SRC" >&2; exit 1; }
+              find "$SRC" -type f \( -name '*.java' -o -name '*.md' -o -name '*.xml' -o -name '*.yml' -o -name '*.properties' -o -name '*.txt' \) \
+                -not -path '*/.git/*' -not -path '*/target/*' -size -100k | sort |
+              while IFS= read -r f; do printf '\n### File: %s\n' "$f"; cat "$f"; done
+            fi
+          } > "$tmp/user.txt"
+
+          jq -n --arg m "$MODEL" --rawfile s "$tmp/system.txt" --rawfile u "$tmp/user.txt" '{
+            model: $m,
+            messages: [{role: "system", content: $s}, {role: "user", content: $u}],
+            thinking: {type: "enabled"},
+            reasoning_effort: "high",
+            max_tokens: 32000,
+            stream: false
+          }' > "$tmp/body.json"
+
+          if ! curl -sS --fail-with-body --max-time 900 https://api.deepseek.com/chat/completions \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer $API_TOKEN" \
+            -d @"$tmp/body.json" -o "$tmp/response.json"; then
+            cat "$tmp/response.json" 2>/dev/null || true
+            exit 1
+          fi
+
+          jq -r '.choices[0].message.content // empty' "$tmp/response.json" > "$tmp/answer.md"
+          [ -s "$tmp/answer.md" ] || { echo "::error::Empty answer"; exit 1; }
+          if [ "$(jq -r '.choices[0].finish_reason' "$tmp/response.json")" = "length" ]; then
+            echo "::warning::The answer was cut off."
+          fi
+
+          if [ "$MODE" = written ]; then
+            cat "$tmp/answer.md"
+            { printf '<div dir="rtl">\n\n'; cat "$tmp/answer.md"; printf '\n</div>\n'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          file="$FOLDER/$MODE-$(date +%Y%m%d-%H%M%S)-$GITHUB_RUN_NUMBER.md"
+          mkdir -p "$(dirname "$file")"
+          if [ "$MODE" = adr ]; then
+            { printf '<div dir="rtl">\n\n'; cat "$tmp/answer.md"; printf '\n</div>\n'; } > "$file"
+          else
+            cp "$tmp/answer.md" "$file"
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$file"
+          git commit -q -m "Add $MODE answer"
+          git pull -q --rebase origin "$GITHUB_REF_NAME"
+          git push -q origin "HEAD:$GITHUB_REF_NAME"
+
+          echo "Saved: $file"
+          echo "Saved: [$file]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/$file)" >> "$GITHUB_STEP_SUMMARY"
