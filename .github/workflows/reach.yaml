@@ -4,21 +4,26 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "written = print only, code and adr = save to the repo"
+        description: "written = print, code/adr = save, free = your own prompt"
         type: choice
         required: true
-        options: [written, code, adr]
+        options: [written, code, adr, free]
       question:
-        description: "Question or task"
+        description: "Question or task (free mode: your whole prompt)"
         required: true
       details:
-        description: "Hint, requirements or other details"
+        description: "Hint, requirements or other details (not used in free mode)"
         required: false
       input_files:
         description: "Optional: file or folder ALREADY in the repo for the model to read"
         required: false
+      save:
+        description: "free mode only: print the answer or write it to the repo"
+        type: choice
+        default: print
+        options: [print, repo]
       result:
-        description: "code/adr only: result file path, e.g. /a/test.txt (folders are created)"
+        description: "Result file path, e.g. /a/test.txt (needed for code/adr, optional for free)"
         required: false
       model:
         description: "DeepSeek model"
@@ -34,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - if: inputs.mode != 'written'
+      - if: inputs.mode == 'code' || inputs.mode == 'adr' || (inputs.mode == 'free' && inputs.save == 'repo')
         uses: actions/checkout@v4
 
       - name: Answer
@@ -46,11 +51,20 @@ jobs:
           SRC: ${{ inputs.input_files }}
           MODEL: ${{ inputs.model }}
           RESULT: ${{ inputs.result }}
+          SAVE: ${{ inputs.save }}
         run: |
           set -euo pipefail
           tmp="$RUNNER_TEMP"
 
-          if [ "$MODE" != written ]; then
+          store=no
+          if [ "$MODE" = code ] || [ "$MODE" = adr ] || { [ "$MODE" = free ] && [ "$SAVE" = repo ]; }; then
+            store=yes
+          fi
+
+          if [ "$store" = yes ]; then
+            if [ "$MODE" = free ] && [ -z "$RESULT" ]; then
+              RESULT="free/$(date +%Y%m%d-%H%M%S)-$GITHUB_RUN_NUMBER.md"
+            fi
             file="${RESULT#/}"
             part='[A-Za-z0-9_-][A-Za-z0-9._-]*'
             if ! [[ "$file" =~ ^($part/)*$part$ ]] || [ -d "$file" ]; then
@@ -72,7 +86,9 @@ jobs:
           cat > "$tmp/system.txt" <<'PROMPT'
           You are a Senior Java 21 engineer solving a practical task.
           Meet every requirement and hint. Keep any starter code structure.
-          Return: a short plan, each new or changed file in full with its path, tests, then notes on trade-offs, security and performance.
+          Check security edge cases such as duplicate or missing data, missing configuration, concurrency and unauthorized access.
+          Return in this order: a short plan; each new or changed file in full with its path; notes on trade-offs, security and performance.
+          At the very end, write JUnit 5 tests in full for the code, covering every requirement, the main path, failure cases and edge cases, with the mvn command to run them.
           Prefer simple working code that passes Maven and SonarQube. Do not claim you ran it.
           PROMPT
           ;;
@@ -83,22 +99,31 @@ jobs:
           State any assumption you make.
           PROMPT
           ;;
+          free)
+          : > "$tmp/system.txt"
+          ;;
           esac
-          echo "Write in Persian (Farsi), keeping technical terms and code in English. Start sentences with a Persian word." >> "$tmp/system.txt"
+          if [ "$MODE" != free ]; then
+            echo "Write in Persian (Farsi), keeping technical terms and code in English. Start sentences with a Persian word." >> "$tmp/system.txt"
+          fi
 
-          {
-            printf 'Today: %s\nQuestion or task: %s\nDetails: %s\n' "$(date +%F)" "$QUESTION" "$DETAILS"
-            if [ "$MODE" != written ] && [ -n "$SRC" ]; then
-              [ -e "$SRC" ] || { echo "::error::Path not found: $SRC" >&2; exit 1; }
-              find "$SRC" -type f \( -name '*.java' -o -name '*.md' -o -name '*.xml' -o -name '*.yml' -o -name '*.properties' -o -name '*.txt' \) \
-                -not -path '*/.git/*' -not -path '*/target/*' -size -100k | sort |
-              while IFS= read -r f; do printf '\n### File: %s\n' "$f"; cat "$f"; done
-            fi
-          } > "$tmp/user.txt"
+          if [ "$MODE" = free ]; then
+            printf '%s' "$QUESTION" > "$tmp/user.txt"
+          else
+            {
+              printf 'Today: %s\nQuestion or task: %s\nDetails: %s\n' "$(date +%F)" "$QUESTION" "$DETAILS"
+              if [ "$MODE" != written ] && [ -n "$SRC" ]; then
+                [ -e "$SRC" ] || { echo "::error::Path not found: $SRC" >&2; exit 1; }
+                find "$SRC" -type f \( -name '*.java' -o -name '*.md' -o -name '*.xml' -o -name '*.yml' -o -name '*.properties' -o -name '*.txt' \) \
+                  -not -path '*/.git/*' -not -path '*/target/*' -size -100k | sort |
+                while IFS= read -r f; do printf '\n### File: %s\n' "$f"; cat "$f"; done
+              fi
+            } > "$tmp/user.txt"
+          fi
 
           jq -n --arg m "$MODEL" --rawfile s "$tmp/system.txt" --rawfile u "$tmp/user.txt" '{
             model: $m,
-            messages: [{role: "system", content: $s}, {role: "user", content: $u}],
+            messages: ((if $s == "" then [] else [{role: "system", content: $s}] end) + [{role: "user", content: $u}]),
             thinking: {type: "enabled"},
             reasoning_effort: "high",
             max_tokens: 32000,
@@ -119,9 +144,11 @@ jobs:
             echo "::warning::The answer was cut off."
           fi
 
-          if [ "$MODE" = written ]; then
+          if [ "$store" = no ]; then
+            dir=rtl
+            [ "$MODE" = free ] && dir=auto
             cat "$tmp/answer.md"
-            { printf '<div dir="rtl">\n\n'; cat "$tmp/answer.md"; printf '\n</div>\n'; } >> "$GITHUB_STEP_SUMMARY"
+            { printf '<div dir="%s">\n\n' "$dir"; cat "$tmp/answer.md"; printf '\n</div>\n'; } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
