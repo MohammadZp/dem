@@ -32,7 +32,8 @@ jobs:
           set -euo pipefail
 
           SYSTEM=$(cat <<'PROMPT'
-          You answer written exam questions for a Senior Java position, in Persian, keeping technical terms in English.
+          You answer written exam questions for a Senior Java position, always in Persian (Farsi), even if the question is in English. Keep only technical terms and code in English.
+          Start every sentence and paragraph with a Persian word, not an English term, so right-to-left text displays correctly.
           Content:
           - Answer exactly what is asked, and cover every point in the hint.
           - Be accurate and complete at senior level: explain why it works, give a concrete example (class, API, annotation or setting), the trade-offs or failure cases, and how to detect, test or monitor it.
@@ -68,4 +69,4 @@ jobs:
           [ -n "$ANSWER" ] || { echo "::error::Empty answer"; exit 1; }
 
           printf '%s\n' "$ANSWER"
-          printf '%s\n' "$ANSWER" >> "$GITHUB_STEP_SUMMARY"
+          printf '<div dir="rtl">\n\n%s\n\n</div>\n' "$ANSWER" >> "$GITHUB_STEP_SUMMARY"
